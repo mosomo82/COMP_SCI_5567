@@ -12,7 +12,7 @@ Multi-object tracking follows every pedestrian in a video and keeps one ID per p
 | ReID | Siamese ResNet-18, 128-d, triplet loss | ResNet-50 + BNNeck, 2048-d, ID loss + triplet loss |
 | Tracker | Own tracker: Kalman filter, Hungarian matching, gating, two passes, offline rules | BoT-SORT (library) + our appearance-based split/merge repair |
 | Metric code | Own code, checked against TrackEval | TrackEval |
-| Code | [Pipeline A repository](https://github.com/Rehan-rahim/mot16-pedestrian-tracking_project) | `notebooks/` in this repository |
+| Code | [`pipeline_a/`](pipeline_a/) (imported from [Pipeline A repo](https://github.com/Rehan-rahim/mot16-pedestrian-tracking_project)) | [`pipeline_b/`](pipeline_b/) |
 
 > **Status (midterm, Oct 22, 2026):** both pipelines are complete and compared on MOT16-09. Remaining: a second validation sequence, the final report, and the final presentation. Every number below was computed by the team; sources are named.
 
@@ -44,42 +44,42 @@ Train on MOT16-02, 04, 05, 10, 11, 13; validate on MOT16-09 (525 frames, 25 iden
 
 **Target videos:** Pipeline A, MOT16-01, ID 11, frames 1 to 361. Pipeline B, MOT16-14, ID 215, highlighted in about frames 544 to 724. Videos and result files: [Drive results folder](https://drive.google.com/drive/folders/19Z_0Swv9Cj_GKvjMxshVTRSGltaQ7dk9).
 
-**Pipeline B detector (own evaluation, [`results/detector_pretrained_vs_finetuned.csv`](results/detector_pretrained_vs_finetuned.csv)):**
+**Pipeline B detector (own evaluation, [`pipeline_b/results/detector_pretrained_vs_finetuned.csv`](pipeline_b/results/detector_pretrained_vs_finetuned.csv)):**
 
 | Model | Precision | Recall | mAP@50 | mAP@50-95 |
 |---|---|---|---|---|
 | YOLO26m pretrained (COCO) | 0.904 | 0.728 | 0.792 | 0.511 |
 | YOLO26m fine-tuned on MOT16 | 0.905 | 0.780 | 0.872 | 0.591 |
 
-Training: 30 epochs, 960 px, batch 8, seed 42, cosine LR, NVIDIA A100-SXM4-40GB (about 91 min); setup in [`results/detector_training_config.json`](results/detector_training_config.json), curves in [`results/detector_training_curves.png`](results/detector_training_curves.png).
+Training: 30 epochs, 960 px, batch 8, seed 42, cosine LR, NVIDIA A100-SXM4-40GB (about 91 min); setup in [`pipeline_b/results/detector_training_config.json`](pipeline_b/results/detector_training_config.json), curves in [`pipeline_b/results/detector_training_curves.png`](pipeline_b/results/detector_training_curves.png).
 
-**Experiments with the code (details in `WORKLOG.md`):** augmentation `scale` 0.5 vs 0.0 ([`results/augmentation_experiment.csv`](results/augmentation_experiment.csv)); repair thresholds (split and merge); score thresholds of the hybrid; ablation of Pipeline A's tracker.
+**Experiments with the code (details in `WORKLOG.md`):** augmentation `scale` 0.5 vs 0.0 ([`pipeline_b/results/augmentation_experiment.csv`](pipeline_b/results/augmentation_experiment.csv)); repair thresholds (split and merge); score thresholds of the hybrid; ablation of Pipeline A's tracker ([`pipeline_a/results/tables/ablation.csv`](pipeline_a/results/tables/ablation.csv)).
 
 **Main limits:** one validation sequence; thresholds and checkpoints chosen on it; YOLO and Faster R-CNN scores are on different scales; speeds were measured on different GPUs; target videos are clean examples and test sequences have no public labels.
 
 ## Repository layout
 
 ```
-notebooks/   Colab notebooks of Pipeline B and the comparison, run in order 01 -> 07
-report/      LaTeX report (US letter, 11 pt), figures, bibliography, compiled PDF, midterm deck (v3)
-docs/        analysis and planning documents, course PDFs
-results/     tables, figures, logs, notes
-src/         run_tracking.py (starter script)
-configs/     reserved for settings files (empty for now)
+pipeline_a/  Pipeline A (Rehan, Bosia): src/, notebooks 01–05, results/, outputs/videos/
+pipeline_b/  Pipeline B (Tony): notebooks 01–06, src/run_tracking.py, results/
+evaluation/  Unified head-to-head comparison notebook (07_pipeline_comparison.ipynb)
+report/      Combined LaTeX report (main.tex, Combined_Report.pdf), figures, bibliography, final deck (v5)
+docs/        Local analysis and planning documents (gitignored)
 data/        MOT16 (gitignored, see Setup)
 ```
 
-| Notebook | Purpose | Owner |
+| Path | Purpose | Owner |
 |---|---|---|
-| `01_data_setup_and_validation` | Download MOT16, check the ground truth, first detector check | Tony |
-| `02_yolo_dataset_preparation` | Convert MOT16 to YOLO format (split by sequence) | Tony |
-| `03_detector_finetuning` | Fine-tune YOLO26, compare with pretrained, augmentation experiment | Tony |
-| `04_tracking_and_evaluation` | BoT-SORT and ByteTrack, TrackEval, sweeps, false-negative analysis | Tony |
-| `05_reid_appearance_model` | ReID model (ID + triplet loss) and the split/merge repair | Tony |
-| `06_test_sequence_inference` | Single-target videos on MOT16 test sequences | Tony |
-| `07_pipeline_comparison` | Pipeline A vs B with one evaluator: tracks, detectors, detector swap, ReID, per-person, speed | Tony (uses Pipeline A files from Rehan and Bosia) |
+| `pipeline_a/notebooks/01–05` + `pipeline_a/src/` | Faster R-CNN fine-tuning, Siamese ResNet-18 ReID, custom Kalman/Hungarian tracker, custom evaluation, MOT16-01 target video | Rehan, Bosia |
+| `pipeline_b/notebooks/01_data_setup_and_validation` | Download MOT16, check the ground truth, first detector check | Tony |
+| `pipeline_b/notebooks/02_yolo_dataset_preparation` | Convert MOT16 to YOLO format (split by sequence) | Tony |
+| `pipeline_b/notebooks/03_detector_finetuning` | Fine-tune YOLO26m, compare with pretrained, augmentation experiment | Tony |
+| `pipeline_b/notebooks/04_tracking_and_evaluation` | BoT-SORT and ByteTrack, TrackEval, sweeps, false-negative analysis | Tony |
+| `pipeline_b/notebooks/05_reid_appearance_model` | ReID model (ID + triplet loss) and the split/merge repair | Tony |
+| `pipeline_b/notebooks/06_test_sequence_inference` | Single-target videos on MOT16 test sequences | Tony |
+| `evaluation/07_pipeline_comparison` | Pipeline A vs B with one evaluator: tracks, detectors, detector swap, ReID, per-person, speed | Tony (uses `pipeline_a/src/` from Rehan and Bosia) |
 
-Pipeline A's notebooks (01–05), source code and report draft are in the [Pipeline A repository](https://github.com/Rehan-rahim/mot16-pedestrian-tracking_project) (Rehan, Bosia).
+Pipeline A's full commit history was imported into `pipeline_a/` via `git subtree` from the [Pipeline A repository](https://github.com/Rehan-rahim/mot16-pedestrian-tracking_project) (Rehan, Bosia).
 
 Key documents in `docs/`: [`PIPELINE_COMPARISON.md`](docs/PIPELINE_COMPARISON.md), [`REPORT_REVIEW.md`](docs/REPORT_REVIEW.md), [`REPORT_NUMBERS_AUDIT.md`](docs/REPORT_NUMBERS_AUDIT.md), [`MIDTERM_DECK_REVIEW_AND_OUTLINE.md`](docs/MIDTERM_DECK_REVIEW_AND_OUTLINE.md), [`MEGA_PROMPT.md`](docs/MEGA_PROMPT.md), `IMPLEMENTATION_PLAN.md`.
 
