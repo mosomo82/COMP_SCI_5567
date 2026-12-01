@@ -1,6 +1,6 @@
 \documentclass[11pt,letterpaper]{article}
 \usepackage[margin=1in]{geometry}
-\usepackage{graphicx,booktabs,amsmath,amssymb,hyperref,xcolor,caption,url}
+\usepackage{graphicx,booktabs,amsmath,amssymb,hyperref,xcolor,caption,url,array}
 \usepackage[numbers]{natbib}
 \usepackage{enumitem}
 \setlist{itemsep=1pt,topsep=3pt}
@@ -119,8 +119,14 @@ The final appearance threshold is 0.15.
 Three offline rules follow: a track is split when the person leaves the picture, gaps of up to 5 frames are filled by interpolation, and tracks shorter than 8 frames are dropped.
 
 \subsection{Pipeline B}\label{sec:pipeB}
-\paragraph{Detector.}
-We fine-tune YOLO~\cite{redmon2016yolo} (model yolo26m, Ultralytics software~\cite{ultralytics}) with all layers, image size 960, up to 30 epochs, a cosine schedule, early stopping, and the standard Ultralytics augmentation.
+\paragraph{Detector and why we chose YOLO26m.}
+We fine-tune the Ultralytics YOLO detector~\cite{redmon2016yolo,ultralytics} using the medium model \texttt{yolo26m} (130 fused layers, 20.4\,M parameters, 68.4\,GFLOPs), training all layers at image size 960 for up to 30 epochs with a cosine learning-rate schedule, early stopping (patience 10), and standard augmentation (mosaic 1.0, horizontal flip 0.5, scale 0.5, and HSV color jitter).
+We chose \texttt{yolo26m} and contrast it with the Faster R-CNN detector of Pipeline A along three dimensions:
+\begin{itemize}
+\item \emph{Single-stage vs.\ two-stage architecture.} Faster R-CNN~\cite{ren2015faster} is a two-stage, anchor-based detector: a Region Proposal Network (RPN) first generates candidate boxes and a Region-of-Interest (RoI) head classifies and refines each proposal. In Pipeline A, this two-stage design takes 104.17\,ms per frame (89\% of the total runtime). By contrast, YOLO26 is a single-stage, anchor-free detector with a multi-scale path-aggregation neck (FPN/PAN) and decoupled classification and box-regression heads that predict all boxes in one forward pass (about 3.8\,ms inference per image on an A100 GPU).
+\item \emph{What is new in the YOLO26 generation.} Compared with earlier YOLO generations, YOLO26 refines the CSP/C3k2 feature blocks and multi-scale feature fusion to preserve high-resolution spatial cues for dense, partially occluded objects. Together with full-network fine-tuning at 960\,px resolution (every second frame of the six training sequences, 2,396 images), this yields much higher recall on heavily occluded pedestrians with visibility below 0.25 (0.471 against 0.316 for Pipeline A at equal precision 0.80; Table~\ref{tab:detvis}) and less than half as many false-positive boxes in the final tracks (462 against 1,073; Table~\ref{tab:track}).
+\item \emph{Why the medium (``m'') scale.} The YOLO family scales across nano (\texttt{n}), small (\texttt{s}), medium (\texttt{m}), large (\texttt{l}), and extra-large (\texttt{x}) variants via depth and width multipliers. Smaller variants (\texttt{n}, \texttt{s}) lose recall on crowded street scenes at 960\,px, whereas larger variants (\texttt{l}, \texttt{x}) risk overfitting on 2,396 training frames and add latency. At 20.4\,M trainable parameters, \texttt{yolo26m} closely matches the trainable capacity of Pipeline A's Faster R-CNN head (16.4\,M trainable of 43.3\,M total parameters) while allowing all backbone and neck layers to adapt end-to-end to MOT16 pedestrians.
+\end{itemize}
 
 \paragraph{ReID.}
 The ReID network is a ResNet-50 with last stride 1 and global pooling, a BNNeck~\cite{luo2019bagoftricks}, and a 2048-dimensional embedding.
@@ -128,14 +134,37 @@ The loss is identity cross-entropy with label smoothing 0.1 plus batch-hard trip
 Training runs for 12 epochs with random erasing, on crops from every fifth frame with visibility $\geq 0.4$.
 We keep the checkpoint with the best validation mAP.
 
-\paragraph{Tracker.}
-We use BoT-SORT~\cite{aharon2022botsort} from the Ultralytics library, with a Kalman filter and camera-motion compensation.
-ReID is not used inside this tracker.
+\paragraph{Tracker (how BoT-SORT works and how it differs from Pipeline A).}
+We use BoT-SORT~\cite{aharon2022botsort} from the Ultralytics library (\texttt{with\_reid=False}), followed by our offline appearance-based repair step.
+Whereas Pipeline A uses a standard Kalman filter without camera-motion compensation and blends online Siamese appearance distances into its first-pass Hungarian cost ($0.6\,d_{\mathrm{app}} + 0.4\,(1-\mathrm{IoU})$ for scores $\geq 0.7$, followed by a second IoU pass for scores in $[0.6, 0.7)$), Pipeline B separates fast geometric frame-to-frame association from long-range appearance association across four stages (illustrated in Figure~\ref{fig:botsort_flow}):
+\begin{enumerate}
+\item \emph{8D width--height Kalman filter prediction.} Standard SORT/ByteTrack Kalman filters estimate box aspect ratio $a$ and height $h$, which often distorts box width under partial occlusion. BoT-SORT instead tracks the bounding box center, width, and height directly in an eight-dimensional state vector $\mathbf{x} = (x, y, w, h, \dot{x}, \dot{y}, \dot{w}, \dot{h})^{\top}$, producing tighter predicted boxes (lowering false positives from 532 with ByteTrack to 462 with BoT-SORT in Table~\ref{tab:track}).
+\item \emph{Camera-Motion Compensation (CMC).} In moving-camera sequences (such as MOT16-10, 11, 13, and 14), camera pan or tilt shifts every pedestrian box between frames, causing static-camera Kalman predictions to miss. BoT-SORT extracts image keypoints between consecutive frames, estimates background motion via sparse Lucas--Kanade optical flow (\texttt{sparseOptFlow} GMC) with RANSAC, and applies the resulting affine warp matrix to project all predicted Kalman states into the current frame's coordinate system before matching.
+\item \emph{Two-stage high/low-score association (ByteTrack cascade).} Detections are split into high-confidence boxes ($\text{score} \geq 0.25$) and low-confidence boxes ($0.10 \leq \text{score} < 0.25$). In Pass~1, active tracks are matched to high-confidence detections with the Hungarian algorithm using IoU distance fused with detection confidence (\texttt{fuse\_score=True}, match threshold 0.8). In Pass~2, remaining unmatched tracks are matched by IoU to the low-confidence boxes to recover pedestrians who are temporarily blurred or partially occluded, while unmatched high-score detections ($\geq 0.25$) initialize new tracks and lost tracks are buffered for 30 frames.
+\item \emph{Offline ReID split-and-merge repair (our own code).} Because online BoT-SORT relies on geometry and motion alone, a pedestrian who reappears after a pole or crowd occlusion often receives a new ID or hijacks a nearby trajectory. After BoT-SORT finishes, we extract a 2048-d ResNet-50 BNNeck embedding for every box in every track. First, a sliding window compares the mean normalized embeddings of the previous 8 boxes and the next 8 boxes along each track; whenever their cosine distance exceeds 0.5, the track is \emph{split} at that frame to undo identity switches. Second, pairs of non-overlapping tracklets whose mean embeddings have a cosine distance below 0.35, whose time gap is at most 150 frames (versus Pipeline A's 5-frame linear gap interpolation), and whose spatial displacement is physically plausible are \emph{merged} into a single identity.
+\end{enumerate}
 
-\paragraph{Repair step (our own code).}
-After tracking, we compute an embedding for every box.
-A track is split where the mean embeddings of the previous 8 and the next 8 boxes differ by a cosine distance above 0.5.
-Then non-overlapping tracks are merged when the cosine distance of their mean embeddings is below 0.35, the time gap is at most 150 frames, and the position after the gap is plausible.
+\begin{figure}[ht]
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.47\linewidth}>{\raggedright\arraybackslash}p{0.47\linewidth}}
+\toprule
+\textbf{Pipeline A: Custom Tracker (Online ReID + Rules)} & \textbf{Pipeline B: BoT-SORT + Offline ReID Repair} \\
+\midrule
+\textbf{Input:} Faster R-CNN boxes + 128-d Siamese ReID embeddings &
+\textbf{Input:} YOLO26m boxes ($\text{score} \geq 0.10$, 960\,px) \\[3pt]
+$\downarrow$ \textbf{1. Kalman Prediction:} Predict next box in static camera frame (no camera-motion compensation). &
+$\downarrow$ \textbf{1. 8D Kalman + CMC:} Predict 8D box $(x,y,w,h,\dot{x},\dot{y},\dot{w},\dot{h})$ and warp states via sparse optical flow affine matrix. \\[3pt]
+$\downarrow$ \textbf{2. Pass 1 (High score $\geq 0.7$):} Distance gate + Hungarian match on $0.6\,d_{\mathrm{app}} + 0.4\,(1-\mathrm{IoU})$ (thresh 0.15). &
+$\downarrow$ \textbf{2. Pass 1 (High score $\geq 0.25$):} Hungarian match on confidence-fused IoU distance (match thresh 0.8). \\[3pt]
+$\downarrow$ \textbf{3. Pass 2 (Low score $[0.6, 0.7)$):} Hungarian match on IoU only; confirm after 3 hits, keep lost 60 frames. &
+$\downarrow$ \textbf{3. Pass 2 (Low score $[0.10, 0.25)$):} Second IoU pass for occluded boxes; keep lost 30 frames. \\[3pt]
+$\downarrow$ \textbf{4. Offline Rules:} Split on frame exit, linearly interpolate gaps $\leq 5$ frames, drop tracks $< 8$ frames. &
+$\downarrow$ \textbf{4. Offline ReID Repair (Our Code):} Extract 2048-d ResNet-50 embeddings $\rightarrow$ \emph{Split} where 8-box sliding window cosine distance $> 0.5$ $\rightarrow$ \emph{Merge} non-overlapping tracks with cosine distance $< 0.35$, gap $\leq 150$ frames, and plausible motion. \\
+\bottomrule
+\end{tabular}
+\caption{Step-by-step comparison of the tracking and post-processing workflows in Pipeline A and Pipeline B.}\label{fig:botsort_flow}
+\end{figure}
 
 \paragraph{Detector swap.}
 To separate detector and tracker effects, we feed the YOLO detections, embedded by the ReID model of Pipeline A, into the tracker of Pipeline A.
@@ -156,12 +185,12 @@ Table~\ref{tab:design} summarizes both pipelines.
 \toprule
  & Pipeline A & Pipeline B \\
 \midrule
-Detector & Faster R-CNN, ResNet-50-FPN v2, backbone frozen, 4 epochs & YOLO (yolo26m), all layers, up to 30 epochs \\
+Detector & Faster R-CNN (two-stage), ResNet-50-FPN v2, backbone frozen (16.4\,M / 43.3\,M trained), 4 epochs & YOLO26m (single-stage, \texttt{yolo26m}, 20.4\,M params), all layers trained, 960\,px, up to 30 epochs \\
 ReID network & Siamese ResNet-18, 128-d & ResNet-50 with BNNeck, 2048-d \\
 ReID loss & batch-hard triplet & identity cross-entropy + batch-hard triplet \\
 ReID crops & every 3rd frame, visibility $\geq 0.5$ & every 5th frame, visibility $\geq 0.4$ \\
-Tracker & own: Kalman filter, Hungarian matching, gating, two passes & BoT-SORT (library) \\
-Offline steps & exit rule, gap fill (5 frames), drop tracks under 8 frames & split and merge repair with ReID \\
+Tracker & own: static Kalman filter, Hungarian matching ($0.6\,d_{\mathrm{app}} + 0.4\,(1-\mathrm{IoU})$), gating, two passes ($0.7 / 0.6$) & BoT-SORT (library): 8D width--height Kalman, sparse optical flow CMC, two-stage IoU ($0.25 / 0.10$) \\
+Offline steps & exit rule, gap fill (5 frames), drop tracks under 8 frames & ReID split (8-box window, cosine $>0.5$) and merge ($<0.35$, gap $\leq 150$ frames) \\
 Metric code & own code, checked against TrackEval & TrackEval \\
 GPU & Colab T4 & A100-SXM4-40GB \\
 \bottomrule
